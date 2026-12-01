@@ -59,7 +59,7 @@ Logs: `journalctl -u savevault -f` · atualizações: `journalctl -u savevault-u
 Baixe `savevault-client-win-x64.zip` da última release, extraia num lugar fixo (ex.: `C:\Programas\SaveVault`) e, nessa pasta:
 
 ```powershell
-.\savevault.exe config --server http://IP-DO-NOTEBOOK:5780 --key SUA_CHAVE
+.\savevault.exe config
 ```
 
 ```powershell
@@ -115,29 +115,6 @@ Arquivos no PC:
 - **Compressão:** saves de texto/JSON (Stardew Valley, Minecraft) encolhem muito. Saves que o jogo já comprime (Cyberpunk, Divinity) quase não mudam de tamanho.
 - **Limpeza:** versões fora da política de retenção são apagadas, e blobs sem uso são removidos.
 - Jogos que acumulam muitos autosaves grandes (ex.: Satisfactory, Victoria 3) podem ser ignorados com `--ignore` ou terem a retenção reduzida no `/etc/savevault/savevault.env` do servidor (`SaveVault__Retention__KeepLast=5` etc.).
-
-## CI/CD
-
-| Workflow | Quando | O que faz |
-|---|---|---|
-| [`ci`](.github/workflows/ci.yml) | push na `main` e pull requests | **Windows:** build com `-warnaserror` e testes xUnit, com resumo e anotações das falhas. **Linux:** publica o servidor, sobe de verdade e checa `/health`, a autenticação e a página web, e roda `shellcheck` nos scripts de deploy. |
-| [`release`](.github/workflows/release.yml) | tag `v*` | Roda o `ci` inteiro. Se passar, gera os pacotes do servidor (`linux-x64`, `linux-arm64`, já testados subindo) e do cliente (`win-x64`) e cria a release no GitHub. |
-
-**Publicação no servidor (CD):** o notebook fica na sua rede de casa e o GitHub não consegue alcançá-lo. Por isso o deploy é *pull*: a cada 30 min o `savevault-update.timer` consulta a última release, baixa o pacote da arquitetura do notebook e reinicia o serviço. Se a versão nova não responder em `/health` em 30 s, a anterior volta, e a versão quebrada não é tentada de novo até sair outra release. Dados e chave ficam fora de `/opt/savevault` e nunca são tocados.
-
-Para publicar uma versão:
-
-```powershell
-git tag v0.2.0
-```
-
-```powershell
-git push origin v0.2.0
-```
-
-Em até ~30 min o servidor está atualizado. Para forçar agora: `sudo systemctl start savevault-update`.
-
-O repositório precisa ser **público** para o servidor baixar as releases sem token. Se o nome do repositório for outro, defina `SAVEVAULT_REPO=dono/nome` no `savevault-update.service`.
 
 ## Segurança
 
