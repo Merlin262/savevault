@@ -1,32 +1,87 @@
 # SaveVault
 
-Backup automático dos **saves dos seus jogos** num servidor de casa, no estilo do Steam Cloud, mas para qualquer jogo e com histórico de versões.
-Apagou o jogo do PC? O save continua no servidor e volta sozinho quando você reinstala.
+[![CI](https://github.com/Merlin262/savevault/actions/workflows/ci.yml/badge.svg)](https://github.com/Merlin262/savevault/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Merlin262/savevault?label=release)](https://github.com/Merlin262/savevault/releases/latest)
+![.NET](https://img.shields.io/badge/.NET-10-512BD4)
+![Plataformas](https://img.shields.io/badge/cliente-Windows-0078D6) ![Plataformas](https://img.shields.io/badge/servidor-Linux%20x64%20%7C%20ARM64-FCC624)
 
-- **Sabe onde fica o save de ~22 mil jogos** usando o [manifesto do Ludusavi](https://github.com/mtkennerly/ludusavi-manifest) (gerado a partir do PCGamingWiki), atualizado automaticamente uma vez por dia.
-- **Automático:** um agente na bandeja do Windows faz o backup quando você fecha o jogo e restaura quando você reinstala.
-- **Ocupa pouco:** só os arquivos de save (configurações são opcionais), deduplicados por hash SHA-256 (um arquivo igual é guardado uma vez só, mesmo entre versões e PCs) e comprimidos com Brotli. Nos testes, 130 MB de saves ocuparam 23 MB.
-- **Histórico:** mantém as 10 últimas versões, mais uma por dia (14 dias), por semana (8) e por mês (12). Tudo configurável.
-- **Encontra os jogos sozinho:** Steam, Epic e GOG, pastas extras (ex.: `D:\Jogos`) e jogos que guardam o save no AppData/Documentos mesmo sem loja. Também cobre saves no registro (HKCU), comum em jogos Unity.
-- **Página web** no servidor para ver os jogos e baixar qualquer versão como `.zip`.
+**SaveVault** é um serviço auto-hospedado de backup e sincronização de saves de jogos para PC. Ele mantém uma cópia versionada dos saves em um servidor da sua rede local, de forma semelhante ao Steam Cloud, porém independente de loja e com histórico configurável.
 
+Quando um jogo é removido do computador, seus saves permanecem no servidor e são restaurados automaticamente na reinstalação.
+
+## Sumário
+
+- [Recursos](#recursos)
+- [Arquitetura](#arquitetura)
+- [Requisitos](#requisitos)
+- [Instalação](#instalação)
+- [Uso](#uso)
+- [Funcionamento da sincronização](#funcionamento-da-sincronização)
+- [Configuração](#configuração)
+- [Armazenamento](#armazenamento)
+- [API](#api)
+- [Segurança](#segurança)
+- [Desenvolvimento](#desenvolvimento)
+- [Limitações conhecidas](#limitações-conhecidas)
+- [Créditos](#créditos)
+
+## Recursos
+
+- **Cobertura ampla de jogos:** usa o [manifesto do Ludusavi](https://github.com/mtkennerly/ludusavi-manifest), derivado do PCGamingWiki, com a localização dos saves de cerca de 22 mil jogos. O manifesto é atualizado automaticamente uma vez por dia.
+- **Detecção automática:** identifica jogos instalados pela Steam, Epic Games e GOG, por pastas definidas pelo usuário e por saves em AppData e Documentos, mesmo sem loja associada. Também captura saves armazenados no registro do Windows (HKCU), comum em jogos Unity.
+- **Operação sem intervenção:** um agente na bandeja do sistema faz o backup ao fechar cada jogo e restaura os saves quando um jogo é reinstalado.
+- **Armazenamento eficiente:**
+  - por padrão, copia apenas arquivos de save (configurações são opcionais);
+  - deduplica o conteúdo por SHA-256, entre versões, jogos e máquinas;
+  - comprime com Brotli.
+- **Histórico de versões:** política de retenção no estilo do restic (últimas *N*, diárias, semanais e mensais), com limpeza automática.
+- **Interface web:** consulta dos jogos e versões armazenados e download de qualquer versão em `.zip`.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    subgraph PC["PC (Windows)"]
+        Agent["SaveVault.Agent<br/>agente na bandeja"]
+        Cli["savevault.exe<br/>linha de comando"]
+        Core["SaveVault.Core<br/>manifesto · lojas · varredura · sincronização"]
+        Agent --> Core
+        Cli --> Core
+    end
+
+    subgraph Server["Servidor (Linux, systemd)"]
+        Api["SaveVault.Server<br/>API HTTP + interface web"]
+        Blobs[("blobs/<br/>conteúdo por SHA-256, Brotli")]
+        Snaps[("games/<br/>snapshots por jogo")]
+        Api --> Blobs
+        Api --> Snaps
+    end
+
+    Manifest["Manifesto do Ludusavi<br/>(GitHub)"] -. diário .-> Core
+    Core -- "HTTP + X-Api-Key" --> Api
+    Releases["Releases do GitHub"] -. "atualização a cada 30 min" .-> Server
 ```
-PC (Windows)                                      Notebook (Linux)
-┌──────────────────────────────────┐              ┌──────────────────────────────┐
-│ SaveVault.Agent (bandeja)        │              │ SaveVault.Server (ASP.NET)   │
-│  • manifesto do Ludusavi         │  HTTP + chave│  • blobs/ab/<sha256>.br      │
-│  • Steam/Epic/GOG/pastas extras  │ ───────────► │  • games/<jogo>/snapshots/   │
-│  • backup ao fechar o jogo       │ ◄─────────── │  • retenção + limpeza        │
-│  • restaura ao reinstalar        │              │  • página web + download zip │
-│ savevault.exe (linha de comando) │              │  • serviço systemd           │
-└──────────────────────────────────┘              └──────────────────────────────┘
-```
+
+Cada backup gera um **snapshot**: a lista de arquivos do jogo, com caminho, hash, tamanho e data. O conteúdo de cada arquivo é armazenado uma única vez, identificado pelo hash. Assim, uma versão nova ocupa espaço apenas com os arquivos que de fato mudaram.
+
+Os caminhos são gravados em **forma portável** (por exemplo, `<winAppData>/Estudio/Jogo/save.dat` ou `<base>/Saves/slot1.sav`). Isso permite restaurar em outra máquina, outro usuário do Windows ou outra pasta de instalação.
+
+## Requisitos
+
+| Componente | Requisito |
+|---|---|
+| Servidor | Linux x64 ou ARM64 com systemd (Debian 12+, Ubuntu 22.04+ ou derivados) |
+| Cliente | Windows 10 ou 11 (x64) |
+| Rede | Cliente e servidor na mesma rede local (ou conectados por VPN) |
+| Compilação a partir do código | .NET 10 SDK |
+
+Os pacotes publicados são autocontidos: não é necessário instalar o .NET no servidor nem no cliente.
 
 ## Instalação
 
-Os pacotes prontos saem nas [releases](https://github.com/Merlin262/savevault/releases) (veja [CI/CD](#cicd)). Eles são autocontidos: não é preciso instalar o .NET em nenhuma das máquinas. Para gerar localmente, rode `.\scripts\publish.ps1` (precisa do .NET 10 SDK); ele cria `dist\client\` e `dist\server-linux-*\`.
+### Servidor
 
-### 1. Servidor (notebook com Debian/Ubuntu)
+Baixe o pacote da arquitetura do servidor (`linux-x64` ou `linux-arm64`) e execute o instalador:
 
 ```bash
 mkdir -p ~/savevault && curl -fsSL https://github.com/Merlin262/savevault/releases/latest/download/savevault-server-linux-x64.tar.gz | tar -xz -C ~/savevault
@@ -37,26 +92,20 @@ cd ~/savevault && sudo ./install.sh
 ```
 
 O instalador:
-- cria o usuário de serviço `savevault` e instala em `/opt/savevault`;
-- guarda os dados em `/var/lib/savevault`;
-- gera uma **chave de API** em `/etc/savevault/savevault.env`;
-- sobe o serviço `savevault` (systemd, com sandbox) na porta **5780**;
-- liga a **atualização automática**: o `savevault-update.timer` instala as novas releases sozinho.
 
-No fim ele mostra o endereço e a chave. Use `SAVEVAULT_NO_AUTO_UPDATE=1 sudo -E ./install.sh` para instalar sem atualização automática.
+1. Cria o usuário de sistema `savevault` e instala a aplicação em `/opt/savevault`.
+2. Cria o diretório de dados `/var/lib/savevault`.
+3. Gera uma chave de API em `/etc/savevault/savevault.env`.
+4. Registra e inicia o serviço `savevault` (systemd, com sandbox) na porta **5780**.
+5. Habilita o `savevault-update.timer`, responsável pelas atualizações automáticas.
 
-Configurações do servidor (retenção, porta) ficam em `/etc/savevault/savevault.env`, que as atualizações não tocam:
+Ao final, são exibidos o endereço do servidor e a chave de API. Para instalar sem atualização automática, use `SAVEVAULT_NO_AUTO_UPDATE=1 sudo -E ./install.sh`.
 
-```bash
-SaveVault__Retention__KeepLast=5
-SaveVault__Retention__KeepDaily=7
-```
+### Cliente
 
-Logs: `journalctl -u savevault -f` · atualizações: `journalctl -u savevault-update -n 20`
-
-### 2. Cliente (cada PC com jogos)
-
-Baixe `savevault-client-win-x64.zip` da última release, extraia num lugar fixo (ex.: `C:\Programas\SaveVault`) e, nessa pasta:
+1. Baixe `savevault-client-win-x64.zip` da [última release](https://github.com/Merlin262/savevault/releases/latest).
+2. Extraia em um diretório permanente, por exemplo `C:\Programas\SaveVault`.
+3. Nesse diretório, configure o servidor, teste a conexão e instale o agente:
 
 ```powershell
 .\savevault.exe config
@@ -70,58 +119,128 @@ Baixe `savevault-client-win-x64.zip` da última release, extraia num lugar fixo 
 .\savevault.exe install-agent
 ```
 
-Pronto: o agente aparece na bandeja (ícone de escudo) e inicia sozinho junto com o Windows.
+O agente passa a ser iniciado com o Windows e fica disponível na bandeja do sistema. Para removê-lo, use `savevault uninstall-agent`.
 
-## Como funciona o automático
+## Uso
 
-| Quando | O que o agente faz |
+Com o agente em execução, nenhuma ação manual é necessária. A linha de comando está disponível para consultas e operações pontuais:
+
+| Comando | Descrição |
 |---|---|
-| Ao iniciar e a cada 30 min | Varre todos os jogos e envia o que mudou. Se nada mudou, não lê os arquivos nem fala com o servidor. |
-| Você **fecha um jogo** | 15 s depois faz o backup dele e mostra uma notificação. Jogos abertos não são copiados no meio da partida. |
-| A cada 1 min | Procura jogos **recém-instalados**. Se o jogo não tem save local e o servidor tem, restaura. |
-| Servidor fora do ar | Avisa uma vez e tenta de novo no próximo ciclo. |
+| `savevault scan [filtro] [--files]` | Lista os jogos com save neste computador e, com `--files`, os arquivos encontrados. |
+| `savevault backup [jogo ...]` | Envia os saves alterados. Sem argumentos, processa todos os jogos. `--force` reenvia mesmo sem alterações. |
+| `savevault list` | Lista os jogos armazenados no servidor. |
+| `savevault snapshots <jogo>` | Lista as versões armazenadas de um jogo. |
+| `savevault restore <jogo>` | Restaura a versão mais recente. Aceita `--snapshot <id>`, `--no-backup` e `--yes`. |
+| `savevault status` | Testa a conexão e exibe o uso de armazenamento do servidor. |
+| `savevault config` | Exibe ou altera a configuração do cliente (veja [Configuração](#configuração)). |
+| `savevault manifest` | Força a atualização do manifesto do Ludusavi. |
+| `savevault agent` | Executa o agente em primeiro plano, útil para diagnóstico. |
 
-A restauração automática só acontece quando é seguro:
-- o jogo está instalado, sem nenhum save local, e o servidor tem save; **e**
-- esta máquina nunca sincronizou esse jogo (PC novo ou formatado), **ou** o agente viu o jogo ser desinstalado e depois reinstalado.
+Nomes de jogos seguem o manifesto do Ludusavi e aceitam correspondência parcial; quando o termo é ambíguo, as opções são listadas.
 
-Se você apagar um save de propósito sem desinstalar o jogo, nada é restaurado. Para voltar ele, use `savevault restore`.
-
-Toda restauração manual primeiro **envia o save atual** para o servidor (a menos que você use `--no-backup`), então dá para desfazer.
-
-## Linha de comando
-
-```text
-savevault scan [filtro] [--files]          o que existe neste PC (e onde)
-savevault backup [jogo ...]                envia (só o que mudou); sem nome = todos
-savevault list                             jogos no servidor
-savevault snapshots "Hades II"             versões guardadas
-savevault restore "Hades II"               volta a última versão
-savevault restore "Hades II" --snapshot 20261130-234618-075
-savevault config --add-root D:\Jogos       pasta onde cada subpasta é um jogo (sem loja)
-savevault config --ignore "Victoria 3"     nunca salvar esse jogo
-savevault config --include-config true     incluir arquivos de configuração
-savevault manifest                         atualiza o manifesto agora
+```powershell
+.\savevault.exe restore "Hades II" --snapshot 20261130-234618-075
 ```
 
-Arquivos no PC:
-- Configuração: `%APPDATA%\SaveVault\config.json`. Também dá para editar `MaxFileSizeMb`, `MaxGameSizeMb`, `ScanIntervalMinutes` e `IncludeRegistry`.
-- Cache do manifesto, estado e log: `%LOCALAPPDATA%\SaveVault\`
+## Funcionamento da sincronização
 
-## Espaço em disco
+| Evento | Ação do agente |
+|---|---|
+| Inicialização e a cada 30 minutos | Varre todos os jogos e envia o que mudou. Arquivos sem alteração de tamanho e data não são relidos nem enviados. |
+| Encerramento de um jogo | Após 15 segundos, faz o backup do jogo e exibe uma notificação. Jogos em execução não são copiados. |
+| A cada minuto | Verifica instalações novas e, quando aplicável, restaura os saves. |
+| Servidor indisponível | Notifica uma única vez e tenta novamente no ciclo seguinte. |
 
-- **Só o necessário:** por padrão entram apenas as regras marcadas como `save` no manifesto. Arquivos maiores que 512 MB e jogos com mais de 2 GB de save são pulados com aviso; ajuste com `MaxFileSizeMb` e `MaxGameSizeMb`.
-- **Deduplicação:** cada versão nova só ocupa os arquivos que mudaram.
-- **Compressão:** saves de texto/JSON (Stardew Valley, Minecraft) encolhem muito. Saves que o jogo já comprime (Cyberpunk, Divinity) quase não mudam de tamanho.
-- **Limpeza:** versões fora da política de retenção são apagadas, e blobs sem uso são removidos.
-- Jogos que acumulam muitos autosaves grandes (ex.: Satisfactory, Victoria 3) podem ser ignorados com `--ignore` ou terem a retenção reduzida no `/etc/savevault/savevault.env` do servidor (`SaveVault__Retention__KeepLast=5` etc.).
+**Restauração automática.** Ela só acontece quando todas estas condições valem:
+
+- o jogo está instalado e não possui nenhum save local;
+- o servidor possui ao menos um snapshot do jogo;
+- a máquina nunca sincronizou esse jogo (computador novo ou formatado), **ou** o agente registrou a desinstalação e a reinstalação do jogo.
+
+Um save apagado intencionalmente, sem desinstalar o jogo, não é restaurado; nesse caso, use `savevault restore`.
+
+**Restauração manual.** Antes de sobrescrever, o save local atual é enviado ao servidor como uma nova versão, o que permite desfazer a operação. Esse comportamento pode ser desativado com `--no-backup`.
+
+## Configuração
+
+### Cliente
+
+Arquivo: `%APPDATA%\SaveVault\config.json`. As opções principais também podem ser alteradas com `savevault config`.
+
+| Opção | Padrão | Descrição |
+|---|---|---|
+| `ServerUrl` | — | Endereço do servidor (`--server`). |
+| `ApiKey` | — | Chave de API do servidor (`--key`). |
+| `MachineName` | nome do computador | Identificação da máquina nos snapshots (`--machine`). |
+| `ScanIntervalMinutes` | `30` | Intervalo da varredura completa (`--interval`). |
+| `AutoRestore` | `true` | Restauração automática na reinstalação (`--auto-restore`). |
+| `IncludeConfig` | `false` | Inclui arquivos de configuração além dos saves (`--include-config`). |
+| `IncludeRegistry` | `true` | Inclui saves armazenados no registro (HKCU). |
+| `MaxFileSizeMb` | `512` | Arquivos maiores são ignorados. |
+| `MaxGameSizeMb` | `2048` | Jogos com saves maiores são ignorados, com aviso. |
+| `ExtraGameRoots` | `[]` | Diretórios em que cada subpasta é um jogo (`--add-root`, `--remove-root`). |
+| `IgnoredGames` | `[]` | Jogos excluídos do backup (`--ignore`, `--unignore`). |
+| `ManifestMaxAgeHours` | `24` | Validade do cache do manifesto. |
+
+Cache do manifesto, estado de sincronização e log ficam em `%LOCALAPPDATA%\SaveVault\`. Os dois diretórios podem ser redefinidos pelas variáveis `SAVEVAULT_CONFIG_DIR` e `SAVEVAULT_DATA_DIR`.
+
+### Servidor
+
+Arquivo: `/etc/savevault/savevault.env`. Ele é preservado nas atualizações. Após alterá-lo, execute `sudo systemctl restart savevault`.
+
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `SaveVault__ApiKey` | gerada na instalação | Chave de API (mínimo de 16 caracteres). |
+| `ASPNETCORE_URLS` | `http://0.0.0.0:5780` | Endereço e porta de escuta. |
+| `SaveVault__DataDir` | `/var/lib/savevault` | Diretório de dados (definido no serviço systemd). |
+| `SaveVault__Retention__KeepLast` | `10` | Snapshots mais recentes mantidos. |
+| `SaveVault__Retention__KeepDaily` | `14` | Dias com um snapshot mantido. |
+| `SaveVault__Retention__KeepWeekly` | `8` | Semanas com um snapshot mantido. |
+| `SaveVault__Retention__KeepMonthly` | `12` | Meses com um snapshot mantido. |
+
+O snapshot mais recente de cada jogo nunca é removido pela retenção.
+
+## Armazenamento
+
+```text
+/var/lib/savevault/
+├── blobs/ab/abcdef….br                     conteúdo dos arquivos (Brotli), nomeado pelo SHA-256
+└── games/<chave-do-jogo>/
+    ├── game.json                           nome do jogo
+    └── snapshots/20261130-234618-075.json  lista de arquivos e hashes da versão
+```
+
+- **Deduplicação:** arquivos idênticos são armazenados uma única vez, independentemente de versão, jogo ou máquina de origem.
+- **Compressão:** saves em texto ou JSON têm redução expressiva. Em um conjunto real de cinco jogos, 130,6 MB ocuparam 23,4 MB. Saves já comprimidos pelo próprio jogo têm ganho pequeno.
+- **Limpeza:** snapshots fora da política de retenção são removidos, junto com os blobs que deixam de ser referenciados.
+- **Jogos com saves muito grandes ou numerosos** (por exemplo, com muitos autosaves) podem ser excluídos com `savevault config --ignore "<jogo>"`, ou a retenção pode ser reduzida no servidor.
+
+## API
+
+Todas as rotas em `/api` exigem o cabeçalho `X-Api-Key`.
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `GET` | `/health` | Verificação de disponibilidade (sem autenticação). |
+| `GET` | `/api/stats` | Totais de jogos, snapshots, blobs e espaço ocupado. |
+| `POST` | `/api/blobs/missing` | Recebe uma lista de hashes e retorna os ausentes no servidor. |
+| `PUT` | `/api/blobs/{hash}` | Envia um blob comprimido com Brotli; o hash do conteúdo é verificado. |
+| `GET` | `/api/blobs/{hash}` | Baixa um blob comprimido. |
+| `POST` | `/api/snapshots` | Registra um snapshot cujos blobs já foram enviados. |
+| `GET` | `/api/games` | Lista os jogos com o snapshot mais recente de cada um. |
+| `GET` | `/api/games/{key}/snapshots` | Lista os snapshots de um jogo. |
+| `GET` | `/api/games/{key}/snapshots/{id}` | Detalha um snapshot (`id` aceita `latest`). |
+| `GET` | `/api/games/{key}/snapshots/{id}/zip` | Baixa um snapshot como `.zip`. |
+| `DELETE` | `/api/games/{key}/snapshots/{id}` | Remove um snapshot. |
 
 ## Segurança
 
-- Toda a API exige o cabeçalho `X-Api-Key`. A página web pede a chave e a guarda no navegador.
-- O tráfego é HTTP puro: pensado para a **rede de casa**. Para acessar de fora, use uma VPN (Tailscale/WireGuard) em vez de abrir a porta no roteador.
-- O servidor confere o hash de cada arquivo recebido e recusa conteúdo corrompido.
-- O cliente recusa caminhos com `..` ao restaurar.
+- Todas as rotas da API exigem chave, comparada em tempo constante. A interface web solicita a chave e a armazena apenas no navegador.
+- O servidor valida o hash de cada blob recebido e recusa conteúdo corrompido ou adulterado.
+- O cliente rejeita caminhos com `..` e placeholders desconhecidos durante a restauração.
+- O serviço systemd é executado com usuário dedicado, sem privilégios adicionais e com escrita restrita ao diretório de dados.
+- A comunicação usa HTTP sem TLS e foi projetada para redes locais. Para acesso externo, recomenda-se uma VPN (Tailscale ou WireGuard) em vez de expor a porta à internet.
 
 ## Desenvolvimento
 
@@ -133,20 +252,32 @@ dotnet test
 $env:SaveVault__ApiKey = "chave-de-desenvolvimento-123"; dotnet run --project src\SaveVault.Server -- --urls http://127.0.0.1:5780
 ```
 
-Para testar o cliente sem mexer na sua configuração real, use as variáveis `SAVEVAULT_CONFIG_DIR` e `SAVEVAULT_DATA_DIR` apontando para uma pasta temporária.
+```powershell
+.\scripts\publish.ps1
+```
 
-| Projeto | Papel |
+O último comando gera os pacotes em `dist\client\` e `dist\server-linux-*\`.
+
+Para testar o cliente sem afetar a configuração local, aponte `SAVEVAULT_CONFIG_DIR` e `SAVEVAULT_DATA_DIR` para um diretório temporário.
+
+### Estrutura
+
+| Projeto | Responsabilidade |
 |---|---|
-| `SaveVault.Contracts` | DTOs e regras compartilhadas (hash, chave do jogo) |
-| `SaveVault.Core` | Manifesto, expansão de caminhos, detecção de lojas, varredura, sincronização, agente |
-| `SaveVault.Cli` | `savevault.exe` |
-| `SaveVault.Agent` | Ícone na bandeja que roda o agente |
-| `SaveVault.Server` | API, armazenamento, retenção, página web |
-| `SaveVault.Tests` | Testes de unidade e de ida e volta (servidor em memória) |
+| `src/SaveVault.Contracts` | Contratos da API e regras compartilhadas (hash, chave do jogo). |
+| `src/SaveVault.Core` | Manifesto, expansão de caminhos, detecção de lojas, varredura, sincronização e agente. |
+| `src/SaveVault.Cli` | Linha de comando (`savevault.exe`). |
+| `src/SaveVault.Agent` | Aplicação de bandeja que executa o agente. |
+| `src/SaveVault.Server` | API, armazenamento, retenção e interface web. |
+| `tests/SaveVault.Tests` | Testes de unidade e testes de ponta a ponta com o servidor em memória. |
+| `deploy/` | Instalador, serviço systemd e script de atualização. |
 
-Limitações conhecidas:
-- Saves no HKLM e jogos da Microsoft Store/Xbox (pastas protegidas) não são cobertos.
-- A restauração de arquivos que ficam na pasta do jogo (`<base>`) precisa do jogo instalado.
-- O download é feito em memória, arquivo por arquivo; saves gigantes (>1 GB por arquivo) usam bastante RAM.
+## Limitações conhecidas
 
-O manifesto é do projeto [Ludusavi](https://github.com/mtkennerly/ludusavi), licença MIT.
+- Saves no registro HKLM e jogos da Microsoft Store/Xbox (diretórios protegidos) não são suportados.
+- A restauração de arquivos localizados na pasta de instalação do jogo (`<base>`) exige que o jogo esteja instalado.
+- Os blobs são baixados em memória, um por vez; arquivos de save muito grandes (acima de 1 GB) aumentam o uso de memória durante a restauração.
+
+## Créditos
+
+A localização dos saves vem do manifesto do projeto [Ludusavi](https://github.com/mtkennerly/ludusavi), de [mtkennerly](https://github.com/mtkennerly), distribuído sob a licença MIT e derivado do [PCGamingWiki](https://www.pcgamingwiki.com/).
