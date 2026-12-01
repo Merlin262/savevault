@@ -106,6 +106,8 @@ public sealed class AgentService(ClientConfig config, IAgentNotifier notifier)
     private async Task FullCycleAsync(CancellationToken ct)
     {
         notifier.Status("Procurando saves...");
+        try { config.RefreshScanSettings(); }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException) { Log.Warn($"Configuração não relida: {ex.Message}"); }
         // Atualiza o manifesto quando o cache expira (uma vez por dia, por padrão).
         _manifest = await ManifestLoader.LoadAsync(config, ct: ct);
         _scanner = new SaveScanner(_manifest, config);

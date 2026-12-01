@@ -35,6 +35,7 @@ var retention = section.GetSection("Retention").Get<RetentionPolicy>() ?? new Re
 builder.Services.AddSingleton(new BlobStore(dataDir));
 builder.Services.AddSingleton(retention);
 builder.Services.AddSingleton(sp => new SnapshotStore(dataDir, sp.GetRequiredService<BlobStore>(), retention, sp.GetRequiredService<ILogger<SnapshotStore>>()));
+builder.Services.AddHostedService<GarbageCollector>();
 
 var app = builder.Build();
 app.Logger.LogInformation("Dados em {DataDir}. Retenção: últimos {Last}, {Daily} diários, {Weekly} semanais, {Monthly} mensais.",

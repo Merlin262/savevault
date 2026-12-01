@@ -26,6 +26,7 @@ try
         "backup" => await Commands.Backup(cli, cts.Token),
         "list" => await Commands.List(cts.Token),
         "snapshots" => await Commands.Snapshots(cli, cts.Token),
+        "delete" => await Commands.Delete(cli, cts.Token),
         "restore" => await Commands.Restore(cli, cts.Token),
         "manifest" => await Commands.Manifest(cts.Token),
         "agent" => await Commands.Agent(cts.Token),
@@ -72,6 +73,7 @@ static class Commands
               savevault list                           jogos guardados no servidor
               savevault snapshots <jogo>               versões guardadas de um jogo
               savevault restore <jogo> [--snapshot ID] [--no-backup] [--yes]
+              savevault delete <jogo> [--snapshot ID] [--yes]   apaga do servidor (o jogo inteiro passa a ser ignorado)
               savevault manifest                       força atualizar o manifesto do Ludusavi
 
             Automático:
@@ -237,6 +239,53 @@ static class Commands
         foreach (var g in games)
             Console.WriteLine($"{g.Name,-50} {g.SnapshotCount,3} versão(ões)  {Format.Bytes(g.Latest?.TotalSize ?? 0),9}  último: {g.Latest?.CreatedAt.LocalDateTime:g} ({g.Latest?.Machine})");
         Console.WriteLine($"{games.Count} jogo(s) no servidor.");
+        return 0;
+    }
+
+    /// <summary>
+    /// Apaga do servidor uma versão (--snapshot) ou todas as versões de um jogo. Os saves locais nunca são
+    /// tocados. Ao apagar o jogo inteiro, ele passa a ser ignorado; do contrário a próxima varredura o reenviaria.
+    /// </summary>
+    public static async Task<int> Delete(Args cli, CancellationToken ct)
+    {
+        var (config, manifest) = await LoadAsync(ct);
+        if (cli.Positional.FirstOrDefault() is not { } query || ResolveGame(manifest, query) is not { } def)
+            return Usage("savevault delete <jogo> [--snapshot ID] [--yes]");
+
+        using var server = new ServerClient(config);
+        var snapshots = await server.ListSnapshotsAsync(def.Key, ct);
+        if (cli.Option("snapshot") is { } id)
+            snapshots = snapshots.Where(s => s.Id == id).ToList();
+        if (snapshots.Count == 0)
+        {
+            Console.Error.WriteLine($"Nada para apagar: nenhum snapshot{(cli.Option("snapshot") is { } s ? $" \"{s}\"" : "")} de {def.Name} no servidor.");
+            return 1;
+        }
+
+        var wholeGame = cli.Option("snapshot") is null;
+        Console.WriteLine($"{def.Name}: apagar {snapshots.Count} versão(ões) do servidor ({Format.Bytes(snapshots.Sum(s => s.TotalSize))}). Os saves deste PC não são alterados.");
+        if (wholeGame)
+            Console.WriteLine("O jogo também passará a ser ignorado nos próximos backups (desfaça com: savevault config --unignore \"" + def.Name + "\").");
+        Console.WriteLine("Isso não pode ser desfeito.");
+        if (!cli.Flag("yes") && !Confirm("Continuar?"))
+            return 1;
+
+        if (wholeGame)
+        {
+            // Ignora antes de apagar, para o agente não reenviar no meio do caminho.
+            if (!config.IgnoredGames.Contains(def.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                config.IgnoredGames.Add(def.Name);
+                config.Save();
+            }
+            LocalState.Load().Forget(def.Key);
+        }
+
+        foreach (var snapshot in snapshots)
+            await server.DeleteSnapshotAsync(def.Key, snapshot.Id, ct);
+        Console.WriteLine($"✔ {snapshots.Count} versão(ões) apagada(s). O espaço é liberado na próxima limpeza do servidor.");
+        if (wholeGame)
+            Console.WriteLine("Se o agente estiver rodando, reinicie-o para ele aplicar a nova lista de ignorados.");
         return 0;
     }
 

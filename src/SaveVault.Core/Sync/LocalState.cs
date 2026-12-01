@@ -100,6 +100,16 @@ public sealed class LocalState
         return changed;
     }
 
+    /// <summary>Esquece tudo o que esta máquina sabe sobre um jogo (usado ao apagá-lo do servidor).</summary>
+    public void Forget(string key)
+    {
+        bool removed;
+        lock (Gate)
+            removed = Games.Remove(key);
+        if (removed)
+            Save();
+    }
+
     public GameState For(string key, string name)
     {
         lock (Gate)

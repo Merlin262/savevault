@@ -132,6 +132,7 @@ Com o agente em execução, nenhuma ação manual é necessária. A linha de com
 | `savevault list` | Lista os jogos armazenados no servidor. |
 | `savevault snapshots <jogo>` | Lista as versões armazenadas de um jogo. |
 | `savevault restore <jogo>` | Restaura a versão mais recente. Aceita `--snapshot <id>`, `--no-backup` e `--yes`. |
+| `savevault delete <jogo>` | Apaga do servidor todas as versões de um jogo e passa a ignorá-lo. Com `--snapshot <id>`, apaga apenas uma versão. Os saves locais não são alterados. |
 | `savevault status` | Testa a conexão e exibe o uso de armazenamento do servidor. |
 | `savevault config` | Exibe ou altera a configuração do cliente (veja [Configuração](#configuração)). |
 | `savevault manifest` | Força a atualização do manifesto do Ludusavi. |

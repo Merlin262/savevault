@@ -59,6 +59,23 @@ public sealed class ClientConfig
     public string ManifestUrl { get; set; } = DefaultManifestUrl;
     public int ManifestMaxAgeHours { get; set; } = 24;
 
+    /// <summary>
+    /// Atualiza, a partir do arquivo, as opções que o agente pode aplicar sem reiniciar
+    /// (o que é varrido e ignorado). Servidor e chave só mudam ao reiniciar o agente.
+    /// </summary>
+    public void RefreshScanSettings(string? path = null)
+    {
+        var fresh = Load(path);
+        IgnoredGames = fresh.IgnoredGames;
+        ExtraGameRoots = fresh.ExtraGameRoots;
+        IncludeConfig = fresh.IncludeConfig;
+        IncludeRegistry = fresh.IncludeRegistry;
+        AutoRestore = fresh.AutoRestore;
+        MaxFileSizeMb = fresh.MaxFileSizeMb;
+        MaxGameSizeMb = fresh.MaxGameSizeMb;
+        ScanIntervalMinutes = fresh.ScanIntervalMinutes;
+    }
+
     public bool IsServerConfigured => !string.IsNullOrWhiteSpace(ServerUrl) && !string.IsNullOrWhiteSpace(ApiKey);
 
     public static ClientConfig Load(string? path = null)
