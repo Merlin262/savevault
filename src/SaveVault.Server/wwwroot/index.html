@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SaveVault</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --fg:#1b1f24; --muted:#667085; --line:#e4e7ec; --accent:#2f6fed; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#171a21; --fg:#e6e8eb; --muted:#9aa3af; --line:#262b35; --accent:#6b9bff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:20px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  h1 { font-size:20px; margin:0; }
+  #stats { color:var(--muted); font-size:13px; }
+  main { max-width:960px; margin:0 auto; padding:24px; }
+  input[type=search], input[type=password] { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font:inherit; }
+  .game { background:var(--card); border:1px solid var(--line); border-radius:10px; margin:10px 0; }
+  .game > summary { padding:12px 16px; cursor:pointer; display:flex; justify-content:space-between; gap:12px; list-style:none; }
+  .game > summary::-webkit-details-marker { display:none; }
+  .meta { color:var(--muted); font-size:13px; white-space:nowrap; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td, th { padding:8px 16px; border-top:1px solid var(--line); text-align:left; }
+  th { color:var(--muted); font-weight:500; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  td.num { font-variant-numeric: tabular-nums; }
+  button { font:inherit; padding:6px 12px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--accent); cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  .login { max-width:420px; margin:80px auto; display:grid; gap:12px; }
+  .empty, .error { color:var(--muted); text-align:center; padding:40px 0; }
+  .error { color:#d92d20; }
+</style>
+</head>
+<body>
+<header><h1>SaveVault</h1><span id="stats"></span></header>
+<main id="app"></main>
+<script>
+const app = document.getElementById('app');
+const KEY = 'savevault.apiKey';
+
+function fmtBytes(n) {
+  const u = ['B','KB','MB','GB','TB']; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+const fmtDate = s => new Date(s).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+const el = (tag, attrs = {}, ...children) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k.startsWith('on') ? e.addEventListener(k.slice(2), v) : e.setAttribute(k, v);
+  for (const c of children) e.append(c);
+  return e;
+};
+
+async function api(path) {
+  const res = await fetch(path, { headers: { 'X-Api-Key': localStorage.getItem(KEY) || '' } });
+  if (res.status === 401) { localStorage.removeItem(KEY); showLogin('Chave inválida.'); throw new Error('401'); }
+  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  return res;
+}
+
+function showLogin(message) {
+  app.replaceChildren(el('form', { class: 'login', onsubmit: e => {
+      e.preventDefault(); localStorage.setItem(KEY, e.target.key.value.trim()); load();
+    } },
+    el('label', {}, 'Chave de API do servidor'),
+    el('input', { type: 'password', name: 'key', autofocus: '', required: '' }),
+    el('button', { type: 'submit' }, 'Entrar'),
+    message ? el('div', { class: 'error' }, message) : ''));
+}
+
+async function download(game, snap) {
+  const res = await api(`/api/games/${game.key}/snapshots/${snap.id}/zip`);
+  const url = URL.createObjectURL(await res.blob());
+  el('a', { href: url, download: `${game.name}-${snap.id}.zip` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function expand(details, game) {
+  if (details.dataset.loaded) return;
+  details.dataset.loaded = '1';
+  const snaps = await (await api(`/api/games/${game.key}/snapshots`)).json();
+  const rows = snaps.map(s => el('tr', {},
+    el('td', {}, fmtDate(s.createdAt)), el('td', {}, s.machine),
+    el('td', { class: 'num' }, String(s.fileCount)), el('td', { class: 'num' }, fmtBytes(s.totalSize)),
+    el('td', {}, el('button', { onclick: () => download(game, s) }, 'Baixar .zip'))));
+  details.append(el('table', {},
+    el('thead', {}, el('tr', {}, ...['Quando', 'Máquina', 'Arquivos', 'Tamanho', ''].map(h => el('th', {}, h)))),
+    el('tbody', {}, ...rows)));
+}
+
+async function load() {
+  if (!localStorage.getItem(KEY)) return showLogin();
+  try {
+    const [games, stats] = await Promise.all([(await api('/api/games')).json(), (await api('/api/stats')).json()]);
+    document.getElementById('stats').textContent =
+      `${stats.games} jogos · ${stats.snapshots} snapshots · ${fmtBytes(stats.storedBytes)} no disco (${fmtBytes(stats.logicalBytes)} sem deduplicação)`;
+    const search = el('input', { type: 'search', placeholder: 'Buscar jogo...' });
+    const list = el('div');
+    const render = () => {
+      const q = search.value.toLowerCase();
+      const shown = games.filter(g => g.name.toLowerCase().includes(q));
+      list.replaceChildren(...(shown.length ? shown.map(g => {
+        const d = el('details', { class: 'game' }, el('summary', {}, el('strong', {}, g.name),
+          el('span', { class: 'meta' }, `${g.snapshotCount} versões · ${fmtBytes(g.latest.totalSize)} · ${fmtDate(g.latest.createdAt)}`)));
+        d.addEventListener('toggle', () => d.open && expand(d, g));
+        return d;
+      }) : [el('div', { class: 'empty' }, games.length ? 'Nenhum jogo encontrado.' : 'Nenhum save enviado ainda.')]));
+    };
+    search.addEventListener('input', render);
+    app.replaceChildren(search, list);
+    render();
+  } catch (e) {
+    if (e.message !== '401') app.replaceChildren(el('div', { class: 'error' }, `Erro: ${e.message}`));
+  }
+}
+load();
+</script>
+</body>
+</html>

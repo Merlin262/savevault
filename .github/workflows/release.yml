@@ -1,0 +1,98 @@
+name: release
+
+# Publicar uma versão:  git tag v0.2.0 && git push origin v0.2.0
+#
+# O servidor de casa não é acessível pelo GitHub, então o deploy é "pull": o notebook verifica as releases a
+# cada 30 min (savevault-update.timer, instalado pelo install.sh), baixa o pacote da sua arquitetura,
+# instala e volta para a versão anterior se a nova não responder.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  testes:
+    uses: ./.github/workflows/ci.yml
+
+  servidor:
+    needs: testes
+    strategy:
+      matrix:
+        include:
+          # Ubuntu 22.04 (glibc 2.35): o binário roda em Debian 12+, Ubuntu 22.04+ e derivados.
+          - rid: linux-x64
+            os: ubuntu-22.04
+          - rid: linux-arm64
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publicar
+        run: >
+          dotnet publish src/SaveVault.Server -c Release -r ${{ matrix.rid }} --self-contained
+          -p:PublishSingleFile=true -p:DebugType=none -p:Version=${GITHUB_REF_NAME#v} -o out
+
+      - name: Pacote
+        run: |
+          set -euo pipefail
+          cp deploy/install.sh deploy/savevault-update.sh deploy/savevault.service out/
+          chmod 755 out/SaveVault.Server out/install.sh out/savevault-update.sh
+          echo "$GITHUB_REF_NAME" > out/VERSION
+          # O pacote precisa subir de verdade antes de virar release.
+          (cd out && SaveVault__ApiKey=chave-de-release-0123456789 SaveVault__DataDir="$RUNNER_TEMP/d" \
+             ASPNETCORE_URLS=http://127.0.0.1:5780 ./SaveVault.Server >/dev/null 2>&1 &)
+          for _ in $(seq 1 30); do curl -fs http://127.0.0.1:5780/health >/dev/null && break; sleep 1; done
+          curl -fs http://127.0.0.1:5780/health
+          pkill -f SaveVault.Server || true
+          tar -czf savevault-server-${{ matrix.rid }}.tar.gz -C out .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servidor-${{ matrix.rid }}
+          path: savevault-server-${{ matrix.rid }}.tar.gz
+
+  cliente:
+    needs: testes
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publicar (savevault.exe + agente)
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          foreach ($p in 'SaveVault.Cli', 'SaveVault.Agent') {
+            dotnet publish "src/$p" -c Release -r win-x64 --self-contained -p:DebugType=none -p:Version=$version -o out
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          Compress-Archive -Path out/* -DestinationPath savevault-client-win-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cliente-win-x64
+          path: savevault-client-win-x64.zip
+
+  publicar:
+    needs: [servidor, cliente]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: pacotes
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: pacotes/*
+          generate_release_notes: true

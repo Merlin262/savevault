@@ -1,0 +1,32 @@
+[Unit]
+Description=SaveVault - servidor de saves de jogos
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=savevault
+Group=savevault
+WorkingDirectory=/opt/savevault
+EnvironmentFile=/etc/savevault/savevault.env
+Environment=SaveVault__DataDir=/var/lib/savevault
+Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
+ExecStart=/opt/savevault/SaveVault.Server
+Restart=on-failure
+RestartSec=5
+
+# Sandbox: só escreve na pasta de dados.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/savevault
+
+[Install]
+WantedBy=multi-user.target
